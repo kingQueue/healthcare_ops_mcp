@@ -16,6 +16,18 @@ from the CarePath Django app.
   an explicit confirmation marker, and an idempotency key. No arbitrary SQL or outbound URL tool exists.
 - The repository contains synthetic fixtures only.
 
+Cloud-only checks; each is off when its variable is unset, so local runs are unchanged:
+
+- `MCP_ACTOR_ASSERTION_SIGNER` (the CarePath service-account email): every call must carry a
+  JWT of at most 10 minutes signed by that account through IAM `signJwt`. Its actor, roles,
+  patient scope, confirmed actions and request ID must match the call metadata, so the shared
+  secret alone cannot impersonate a user.
+- `BEST_PRACTICE_SIGNING_KEY` (at least 32 characters): saved best practices carry an HMAC of
+  their content in a FHIR extension, and search returns only records whose signature verifies.
+  Records written directly to the FHIR store, or edited after approval, are never shown.
+- In the CarePath cheap stack the service uses internal-only ingress, so it is reached only
+  through CarePath's Direct VPC egress.
+
 ## Local run
 
 ```powershell

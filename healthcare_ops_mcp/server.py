@@ -29,6 +29,7 @@ from .schemas import (
     SaveBestPracticeResult,
     ToolEnvelope,
 )
+from .security import ActorAssertionError, verify_actor_assertion
 from .service import (
     DomainError,
     available_appointments,
@@ -84,6 +85,7 @@ def _metadata(
                 "authorized_patient_ids": raw.get("carepath.authorized_patient_ids", []),
                 "confirmed_actions": raw.get("carepath.confirmed_actions", []),
                 "correlation_id": raw.get("carepath.correlation_id"),
+                "actor_assertion": raw.get("carepath.actor_assertion", ""),
             }
         )
     except ValidationError as exc:
@@ -93,6 +95,10 @@ def _metadata(
     expected = os.environ.get("MCP_INTERNAL_SECRET", "")
     if len(expected) < 16 or not hmac.compare_digest(metadata.internal_secret, expected):
         raise _failure("mcp_unauthorized", "MCP authentication failed.")
+    try:
+        verify_actor_assertion(metadata.actor_assertion, metadata)
+    except ActorAssertionError as exc:
+        raise _failure("mcp_unauthorized", "MCP authentication failed.") from exc
     if not metadata.roles.intersection(allowed_roles):
         raise _failure("forbidden", "The actor is not authorized for this tool.")
     if (
@@ -336,6 +342,9 @@ def create_app():
 def main() -> None:
     if len(os.environ.get("MCP_INTERNAL_SECRET", "")) < 16:
         raise RuntimeError("MCP_INTERNAL_SECRET must be configured with at least 16 characters.")
+    signing_key = os.environ.get("BEST_PRACTICE_SIGNING_KEY", "")
+    if signing_key and len(signing_key) < 32:
+        raise RuntimeError("BEST_PRACTICE_SIGNING_KEY must have at least 32 characters.")
     uvicorn.run(
         create_app(),
         host="0.0.0.0",

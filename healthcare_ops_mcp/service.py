@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from datetime import UTC, datetime, time, timedelta
 
 from .data import ACTIVE_APPOINTMENT_STATUSES, FOLLOWUP_RULES, MEDICATION_GROUPS
@@ -19,6 +20,9 @@ from .schemas import (
     SaveBestPracticeResult,
     ToolFailure,
 )
+from .security import record_signature, signing_enabled, verified
+
+logger = logging.getLogger("healthcare_ops_mcp")
 
 
 class DomainError(Exception):
@@ -169,9 +173,17 @@ def available_appointments(
 
 def search_best_practices(topic: str) -> BestPracticeSearchResult:
     try:
-        matches = get_patient_repository().search_best_practices(topic)
+        found = get_patient_repository().search_best_practices(topic)
     except RepositoryError as exc:
         raise DomainError(exc.failure) from exc
+    # Only content whose approval signature verifies is shown (signing is on in cloud).
+    matches = [_unsigned(item) for item in found if verified(item)]
+    if len(matches) < len(found):
+        logger.warning(
+            "best_practice_signature_rejected topic=%s rejected=%d",
+            topic,
+            len(found) - len(matches),
+        )
     return BestPracticeSearchResult(topic=topic, matches=matches, count=len(matches))
 
 
@@ -186,8 +198,14 @@ def save_best_practice(
         "best_practice_id": resource_id,
         "approved_by": approved_by,
     }
+    if signing_enabled():
+        payload["approval_signature"] = record_signature(payload)
     try:
         stored, created = get_patient_repository().save_best_practice(payload)
     except RepositoryError as exc:
         raise DomainError(exc.failure) from exc
-    return SaveBestPracticeResult(best_practice=stored, created=created)
+    return SaveBestPracticeResult(best_practice=_unsigned(stored), created=created)
+
+
+def _unsigned(record: dict) -> dict:
+    return {k: v for k, v in record.items() if k != "approval_signature"}

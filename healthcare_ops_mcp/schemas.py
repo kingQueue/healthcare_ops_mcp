@@ -19,6 +19,7 @@ class RequestMetadata(StrictModel):
     authorized_patient_ids: frozenset[str] = Field(min_length=1)
     confirmed_actions: frozenset[str] = Field(default_factory=frozenset)
     correlation_id: str | None = Field(default=None, max_length=128)
+    actor_assertion: str = Field(default="", max_length=4096)
 
 
 class MedicationSummary(StrictModel):

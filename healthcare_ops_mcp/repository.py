@@ -322,6 +322,7 @@ class HealthcareFHIRRepository:
             "source_policy_citations": citations,
             "generated_by_model": self._extension(resource, "generated-by-model"),
             "approved_by": self._extension(resource, "approved-by"),
+            "approval_signature": self._extension(resource, "approval-signature"),
             "status": "active",
             "created_at": resource.get("date") or datetime.now(UTC).isoformat(),
         }
@@ -428,7 +429,17 @@ class HealthcareFHIRRepository:
                     "url": f"{BEST_PRACTICE_EXTENSION_ROOT}/approved-by",
                     "valueString": payload["approved_by"],
                 },
-            ],
+            ]
+            + (
+                [
+                    {
+                        "url": f"{BEST_PRACTICE_EXTENSION_ROOT}/approval-signature",
+                        "valueString": payload["approval_signature"],
+                    }
+                ]
+                if payload.get("approval_signature")
+                else []
+            ),
         }
         stored, created = self._put_json(
             f"PlanDefinition/{resource_id}",
