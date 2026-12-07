@@ -20,10 +20,13 @@ from starlette.routing import Route
 from .schemas import (
     AppointmentDateRange,
     AvailableAppointmentsResult,
+    BestPracticeSearchResult,
     MedicationAllergyResult,
     PatientSummaryResult,
     RequestMetadata,
     RequiredFollowupsResult,
+    SaveBestPracticeInput,
+    SaveBestPracticeResult,
     ToolEnvelope,
 )
 from .service import (
@@ -32,6 +35,12 @@ from .service import (
     medication_allergies,
     patient_summary,
     required_followups,
+)
+from .service import (
+    save_best_practice as save_best_practice_service,
+)
+from .service import (
+    search_best_practices as search_best_practices_service,
 )
 
 logger = logging.getLogger("healthcare_ops_mcp")
@@ -47,9 +56,12 @@ AUTH_META = {
 server = MCPServer(
     name="healthcare-ops-mcp",
     title="Healthcare Operations MCP",
-    description="Private, read-only synthetic patient, formulary, and scheduling tools.",
-    instructions="Synthetic data only. Calls require workload identity and patient-scoped metadata.",
-    version="1.0.0",
+    description="Private synthetic patient reads and governed best-practice tools.",
+    instructions=(
+        "Synthetic data only. Calls require workload identity, scoped metadata, and explicit "
+        "confirmation for writes."
+    ),
+    version="1.1.0",
 )
 
 
@@ -70,6 +82,7 @@ def _metadata(
                 "request_id": raw.get("carepath.request_id", ""),
                 "trace_id": raw.get("carepath.trace_id", ""),
                 "authorized_patient_ids": raw.get("carepath.authorized_patient_ids", []),
+                "confirmed_actions": raw.get("carepath.confirmed_actions", []),
                 "correlation_id": raw.get("carepath.correlation_id"),
             }
         )
@@ -91,13 +104,26 @@ def _metadata(
     return metadata
 
 
-def _meta(domain: str, roles: list[str]) -> dict[str, Any]:
+def _meta(
+    domain: str,
+    roles: list[str],
+    *,
+    timeout_seconds: float = 2.0,
+    read_only: bool = True,
+    requires_confirmation: bool = False,
+) -> dict[str, Any]:
     return {
         "carepath": {
             "domain": domain,
             "authentication": {**AUTH_META, "allowed_roles": roles},
-            "timeout_seconds": 2.0,
-            "idempotency": "read-only and naturally idempotent",
+            "timeout_seconds": timeout_seconds,
+            "idempotency": (
+                "read-only and naturally idempotent"
+                if read_only
+                else "required idempotency key; exact replay returns the existing resource"
+            ),
+            "read_only": read_only,
+            "requires_confirmation": requires_confirmation,
             "synthetic_data_only": True,
         }
     }
@@ -198,6 +224,51 @@ def find_available_appointments(
     )
 
 
+@server.tool(
+    description="Find active administrator-approved best practices for a conflict topic.",
+    meta=_meta("best-practices", sorted(CLINICAL)),
+)
+def search_best_practices(
+    topic: Annotated[str, Field(min_length=3, max_length=100)], ctx: Context
+) -> ToolEnvelope[BestPracticeSearchResult]:
+    metadata = _metadata(ctx, allowed_roles=CLINICAL)
+    return _execute(
+        "search_best_practices",
+        metadata,
+        lambda: search_best_practices_service(topic),
+        BestPracticeSearchResult,
+    )
+
+
+@server.tool(
+    description=(
+        "Store one explicitly approved, generalized best practice as a FHIR PlanDefinition."
+    ),
+    meta=_meta(
+        "best-practices",
+        ["administrator"],
+        timeout_seconds=5.0,
+        read_only=False,
+        requires_confirmation=True,
+    ),
+)
+def save_best_practice(
+    best_practice: SaveBestPracticeInput, *, ctx: Context
+) -> ToolEnvelope[SaveBestPracticeResult]:
+    metadata = _metadata(ctx, allowed_roles={"administrator"})
+    if "save_best_practice" not in metadata.confirmed_actions:
+        raise _failure(
+            "confirmation_required",
+            "Explicit administrator confirmation is required to store a best practice.",
+        )
+    return _execute(
+        "save_best_practice",
+        metadata,
+        lambda: save_best_practice_service(best_practice, approved_by=metadata.actor_id),
+        SaveBestPracticeResult,
+    )
+
+
 FUTURE_TOOLS = [
     ("get_lab_trends", "Return bounded normalized lab trends."),
     ("check_formulary_coverage", "Check plan-specific coverage and prior authorization."),
@@ -221,6 +292,14 @@ async def schema_page(_: Request) -> HTMLResponse:
                 "find_available_appointments(specialty, date_range, max_results)",
                 "Bounded synthetic slots",
             ),
+            (
+                "search_best_practices(topic)",
+                "Read administrator-approved FHIR PlanDefinition guidance",
+            ),
+            (
+                "save_best_practice(best_practice)",
+                "Administrator-only confirmed FHIR PlanDefinition write",
+            ),
         ]
     )
     future = "".join(
@@ -236,7 +315,7 @@ ul{{list-style:none;padding:0}}li{{display:grid;gap:4px;border-top:1px solid #da
 code{{color:#174ea6}}span{{color:#5f6368}}.future{{opacity:.48}}.notice{{border-left:3px solid #1a73e8;padding:8px 12px;background:#e8f0fe}}
 </style></head><body><main><h1>Healthcare Operations MCP</h1>
 <p class='notice'>Synthetic data only. The MCP endpoint is private and requires Cloud Run IAM plus application authentication.</p>
-<h2>Available read-only tools</h2><ul>{live}</ul><h2>Potential tools to add in future</h2><ul>{future}</ul>
+<h2>Available governed tools</h2><ul>{live}</ul><h2>Potential tools to add in future</h2><ul>{future}</ul>
 </main></body></html>""")
 
 

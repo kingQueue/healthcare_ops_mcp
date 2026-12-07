@@ -1,17 +1,22 @@
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, datetime, time, timedelta
 
-from .data import ACTIVE_APPOINTMENT_STATUSES, FOLLOWUP_RULES, MEDICATION_GROUPS, PATIENTS
+from .data import ACTIVE_APPOINTMENT_STATUSES, FOLLOWUP_RULES, MEDICATION_GROUPS
+from .repository import RepositoryError, get_patient_repository
 from .schemas import (
     AppointmentDateRange,
     AvailableAppointment,
     AvailableAppointmentsResult,
+    BestPracticeSearchResult,
     MedicationAllergyConflict,
     MedicationAllergyResult,
     PatientSummaryResult,
     RequiredFollowup,
     RequiredFollowupsResult,
+    SaveBestPracticeInput,
+    SaveBestPracticeResult,
     ToolFailure,
 )
 
@@ -23,7 +28,10 @@ class DomainError(Exception):
 
 
 def patient_or_error(patient_id: str) -> dict:
-    patient = PATIENTS.get(patient_id)
+    try:
+        patient = get_patient_repository().get_patient(patient_id)
+    except RepositoryError as exc:
+        raise DomainError(exc.failure) from exc
     if patient is None:
         raise DomainError(
             ToolFailure(code="resource_not_found", message="Synthetic patient was not found.")
@@ -68,7 +76,14 @@ def required_followups(patient_id: str, *, now: datetime | None = None) -> Requi
     now = now or datetime.now(UTC)
     conditions = " ".join(patient["conditions"]).casefold()
     appointments = [
-        {**item, "starts_at": datetime.fromisoformat(item["starts_at"])}
+        {
+            **item,
+            "starts_at": (
+                datetime.fromisoformat(item["starts_at"].replace("Z", "+00:00"))
+                if item.get("starts_at")
+                else None
+            ),
+        }
         for item in patient["appointments"]
     ]
     followups: list[RequiredFollowup] = []
@@ -81,7 +96,7 @@ def required_followups(patient_id: str, *, now: datetime | None = None) -> Requi
                 for item in appointments
                 if item["specialty"].casefold() == specialty.casefold()
                 and item["status"].casefold() in ACTIVE_APPOINTMENT_STATUSES
-                and item["starts_at"] >= now
+                and (item["starts_at"] is None or item["starts_at"] >= now)
             ),
             None,
         )
@@ -104,7 +119,9 @@ def required_followups(patient_id: str, *, now: datetime | None = None) -> Requi
             continue
         if (
             appointment["status"].casefold() in ACTIVE_APPOINTMENT_STATUSES
-            and appointment["starts_at"] >= now
+            and (
+                appointment["starts_at"] is None or appointment["starts_at"] >= now
+            )
         ):
             followups.append(
                 RequiredFollowup(
@@ -127,13 +144,7 @@ def required_followups(patient_id: str, *, now: datetime | None = None) -> Requi
 def available_appointments(
     specialty: str, date_range: AppointmentDateRange, max_results: int
 ) -> AvailableAppointmentsResult:
-    occupied = {
-        datetime.fromisoformat(item["starts_at"])
-        for patient in PATIENTS.values()
-        for item in patient["appointments"]
-        if item["specialty"].casefold() == specialty.casefold()
-        and item["status"].casefold() in ACTIVE_APPOINTMENT_STATUSES
-    }
+    occupied = get_patient_repository().occupied_appointment_starts(specialty)
     slots: list[AvailableAppointment] = []
     current = date_range.start_date
     while current <= date_range.end_date and len(slots) < max_results:
@@ -154,3 +165,29 @@ def available_appointments(
         count=len(slots),
         disclaimer="Synthetic training availability only; a human must verify before booking.",
     )
+
+
+def search_best_practices(topic: str) -> BestPracticeSearchResult:
+    try:
+        matches = get_patient_repository().search_best_practices(topic)
+    except RepositoryError as exc:
+        raise DomainError(exc.failure) from exc
+    return BestPracticeSearchResult(topic=topic, matches=matches, count=len(matches))
+
+
+def save_best_practice(
+    best_practice: SaveBestPracticeInput, *, approved_by: str
+) -> SaveBestPracticeResult:
+    resource_id = "bp-" + hashlib.sha256(
+        best_practice.idempotency_key.encode("utf-8")
+    ).hexdigest()[:32]
+    payload = {
+        **best_practice.model_dump(mode="json"),
+        "best_practice_id": resource_id,
+        "approved_by": approved_by,
+    }
+    try:
+        stored, created = get_patient_repository().save_best_practice(payload)
+    except RepositoryError as exc:
+        raise DomainError(exc.failure) from exc
+    return SaveBestPracticeResult(best_practice=stored, created=created)

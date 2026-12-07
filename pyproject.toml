@@ -6,6 +6,8 @@ dependencies = [
   "mcp>=2.2,<3",
   "pydantic>=2,<3",
   "uvicorn>=0.38,<1",
+  "google-auth>=2.40,<3",
+  "requests>=2.32,<3",
 ]
 
 [project.optional-dependencies]

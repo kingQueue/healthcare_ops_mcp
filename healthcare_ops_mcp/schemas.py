@@ -17,6 +17,7 @@ class RequestMetadata(StrictModel):
     request_id: str = Field(min_length=8, max_length=128)
     trace_id: str = Field(min_length=8, max_length=128)
     authorized_patient_ids: frozenset[str] = Field(min_length=1)
+    confirmed_actions: frozenset[str] = Field(default_factory=frozenset)
     correlation_id: str | None = Field(default=None, max_length=128)
 
 
@@ -102,6 +103,47 @@ class AvailableAppointmentsResult(StrictModel):
     count: int = Field(ge=0)
     is_synthetic: Literal[True] = True
     disclaimer: str
+
+
+class BestPracticeRecord(StrictModel):
+    best_practice_id: str = Field(min_length=8, max_length=64)
+    topic: str = Field(min_length=3, max_length=100)
+    conflict_signature: str = Field(min_length=8, max_length=128)
+    title: str = Field(min_length=5, max_length=160)
+    summary: str = Field(min_length=10, max_length=2000)
+    recommendation: str = Field(min_length=10, max_length=3000)
+    rationale: str = Field(min_length=10, max_length=3000)
+    applicability_conditions: list[str] = Field(max_length=30)
+    source_policy_citations: list[str] = Field(min_length=2, max_length=20)
+    generated_by_model: str = Field(min_length=3, max_length=150)
+    approved_by: str = Field(min_length=2, max_length=150)
+    status: Literal["active"] = "active"
+    created_at: datetime
+
+
+class BestPracticeSearchResult(StrictModel):
+    topic: str
+    matches: list[BestPracticeRecord]
+    count: int = Field(ge=0)
+
+
+class SaveBestPracticeInput(StrictModel):
+    idempotency_key: str = Field(min_length=16, max_length=128)
+    topic: str = Field(min_length=3, max_length=100)
+    conflict_signature: str = Field(min_length=8, max_length=128)
+    title: str = Field(min_length=5, max_length=160)
+    summary: str = Field(min_length=10, max_length=2000)
+    recommendation: str = Field(min_length=10, max_length=3000)
+    rationale: str = Field(min_length=10, max_length=3000)
+    applicability_conditions: list[str] = Field(max_length=30)
+    source_policy_citations: list[str] = Field(min_length=2, max_length=20)
+    generated_by_model: str = Field(min_length=3, max_length=150)
+
+
+class SaveBestPracticeResult(StrictModel):
+    best_practice: BestPracticeRecord
+    created: bool
+    collection: Literal["best-practices"] = "best-practices"
 
 
 class ToolEnvelope[ResultT: BaseModel](StrictModel):
