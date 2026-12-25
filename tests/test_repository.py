@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from healthcare_ops_mcp.repository import HealthcareFHIRRepository, RepositoryError
 
 STORE = (
@@ -104,6 +106,66 @@ def test_gcp_fhir_repository_reads_exact_patient_and_related_resources():
         call[1].get("params", {}).get("patient") == "synthetic-001"
         for call in session.calls[1:]
     )
+
+
+class PagedSession:
+    """Serve numbered conditions and medications in pages linked by a token."""
+
+    def __init__(self, total: int, page_size: int, *, link: str | None = None):
+        self.total, self.page_size, self.link = total, page_size, link
+        self.calls = []
+
+    def get(self, url, **kwargs):
+        self.calls.append((url, kwargs))
+        path = url.split("/fhir/", 1)[1]
+        if path.startswith("Patient/"):
+            return FakeResponse(200, {"resourceType": "Patient", "id": "synthetic-001"})
+        if path in {"AllergyIntolerance", "Appointment"}:
+            return FakeResponse(200, bundle())
+        start = int(kwargs["params"].get("_page_token", 0))
+        end = min(start + self.page_size, self.total)
+        page = bundle(
+            *(
+                {
+                    "code": {"text": f"{path} {index}"},
+                    "medicationCodeableConcept": {"text": f"{path} {index}"},
+                }
+                for index in range(start, end)
+            )
+        )
+        if end < self.total:
+            link = self.link or f"https://elsewhere.example/{path}?_page_token={end}"
+            page["link"] = [{"relation": "next", "url": link}]
+        return FakeResponse(200, page)
+
+
+def test_every_page_of_conditions_and_medications_is_read():
+    session = PagedSession(total=250, page_size=40)
+    repository = HealthcareFHIRRepository(store_resource=STORE, session=session)
+    patient = repository.get_patient("synthetic-001")
+
+    assert patient["conditions"] == [f"Condition {index}" for index in range(250)]
+    assert [item["name"] for item in patient["medications"]] == [
+        f"MedicationRequest {index}" for index in range(250)
+    ]
+    assert len(patient["recent_observations"]) == 10
+    assert sum(url.endswith("/Observation") for url, _ in session.calls) == 1
+    assert all(url.startswith("https://healthcare.googleapis.com/v1/") for url, _ in session.calls)
+    assert all(call["params"]["patient"] == "synthetic-001" for _, call in session.calls[1:])
+
+
+@pytest.mark.parametrize(
+    "session",
+    [
+        PagedSession(total=1000, page_size=10),
+        PagedSession(total=20, page_size=10, link="https://elsewhere.example/no-token"),
+    ],
+)
+def test_an_incomplete_record_is_an_error_not_a_partial_chart(session):
+    repository = HealthcareFHIRRepository(store_resource=STORE, session=session)
+    with pytest.raises(RepositoryError) as error:
+        repository.get_patient("synthetic-001")
+    assert error.value.failure.code == "patient_record_incomplete"
 
 
 def test_patient_id_is_path_encoded_and_not_an_arbitrary_url():

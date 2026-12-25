@@ -5,7 +5,7 @@ import re
 from datetime import UTC, datetime
 from functools import lru_cache
 from typing import Protocol
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlsplit
 
 import google.auth
 from google.auth.transport.requests import AuthorizedSession
@@ -20,6 +20,8 @@ FHIR_STORE_PATTERN = re.compile(
 FHIR_API_ORIGIN = "https://healthcare.googleapis.com/v1"
 BEST_PRACTICE_TAG_SYSTEM = "https://carepath.example/fhir/tags"
 BEST_PRACTICE_EXTENSION_ROOT = "https://carepath.example/fhir/StructureDefinition"
+MAX_RELATED_PAGES = 20
+RECENT_OBSERVATIONS = 10
 _LOCAL_BEST_PRACTICES: dict[str, dict] = {}
 
 
@@ -174,21 +176,45 @@ class HealthcareFHIRRepository:
             )
         return response.json(), response.status_code == 201
 
-    def _related(self, resource_type: str, patient_id: str) -> list[dict]:
-        bundle = self._get_json(
-            resource_type,
-            params={
-                "patient": patient_id,
-                "_count": self.max_related_resources,
-            },
+    @staticmethod
+    def _next_page_token(bundle: dict) -> str | None:
+        """Return the next page's token, "" if the link has none, or None on the last page."""
+        for link in bundle.get("link", []):
+            if link.get("relation") == "next":
+                query = parse_qs(urlsplit(str(link.get("url", ""))).query)
+                return query.get("_page_token", [""])[0]
+        return None
+
+    def _related(
+        self, resource_type: str, patient_id: str, *, enough: int | None = None
+    ) -> list[dict]:
+        """Read every page, or stop once `enough` resources are found.
+
+        A page can be short even when more follow, so only a missing next link ends the list.
+        An incomplete record is an error: a partial chart must never look like a whole one.
+        """
+        params = {"patient": patient_id, "_count": self.max_related_resources}
+        resources: list[dict] = []
+        for _ in range(MAX_RELATED_PAGES):
+            bundle = self._get_json(resource_type, params=dict(params)) or {}
+            resources.extend(
+                entry["resource"]
+                for entry in bundle.get("entry", [])
+                if isinstance(entry, dict) and isinstance(entry.get("resource"), dict)
+            )
+            token = self._next_page_token(bundle)
+            if token is None or (enough is not None and len(resources) >= enough):
+                return resources
+            if not token:
+                break
+            # Only the token is taken from the link, so it cannot redirect the request.
+            params["_page_token"] = token
+        raise RepositoryError(
+            ToolFailure(
+                code="patient_record_incomplete",
+                message="The patient record could not be read completely.",
+            )
         )
-        if not bundle:
-            return []
-        return [
-            entry["resource"]
-            for entry in bundle.get("entry", [])
-            if isinstance(entry, dict) and isinstance(entry.get("resource"), dict)
-        ]
 
     @staticmethod
     def _coding_display(value: dict | None, default: str = "Unknown") -> str:
@@ -224,7 +250,7 @@ class HealthcareFHIRRepository:
             )
 
         observations = []
-        for item in related["Observation"][:10]:
+        for item in related["Observation"][:RECENT_OBSERVATIONS]:
             value = item.get("valueQuantity") or {}
             display_value = value.get("value")
             if display_value is None:
@@ -275,7 +301,11 @@ class HealthcareFHIRRepository:
         if patient is None:
             return None
         related = {
-            resource_type: self._related(resource_type, patient_id)
+            resource_type: self._related(
+                resource_type,
+                patient_id,
+                enough=RECENT_OBSERVATIONS if resource_type == "Observation" else None,
+            )
             for resource_type in self.resource_types
         }
         return self._normalize(patient, related)

@@ -36,10 +36,12 @@ PATIENTS = {
 
 FOLLOWUP_RULES = (
     ("heart failure", "Cardiology", 7, "[HVHS-CARD-2025.1 §6.2]"),
-    ("diabetes", "Endocrinology", 14, "[HVHS-DIAB-2024.4 §5.3]"),
-    ("hypertension", "Primary Care", 14, "[HVHS-DISCH-2025.1 §3.2]"),
+    ("diabetes", "Endocrinology", 14, "[HVHS-DIAB-2026.1]"),
+    ("hypertension", "Primary Care", 14, "[HVHS-DISCH-2026.1]"),
     ("stroke", "Neurology", 7, "[HVHS-STROKE-2024.4 §3.5]"),
     ("copd", "Pulmonology", 14, "[HVHS-COPD-2025.1 §5.1]"),
+    ("emphysema", "Pulmonology", 14, "[HVHS-COPD-2025.1 §5.1]"),
+    ("chronic obstructive", "Pulmonology", 14, "[HVHS-COPD-2025.1 §5.1]"),
 )
 ACTIVE_APPOINTMENT_STATUSES = {"booked", "pending", "proposed", "scheduled", "waitlist"}
 MEDICATION_GROUPS = {
